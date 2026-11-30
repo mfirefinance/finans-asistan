@@ -7,6 +7,7 @@ HISSE = {"TUPRS": 465, "TCELL": 1705, "ASELS": 444, "THYAO": 343, "GARAN": 733}
 FON = {"ZBJ": 54963, "AFT": 62766}
 SON = {"ZBJ": 5.711753, "AFT": 0.792344}  # 30 Kas fiyatları (yedek)
 
+URL = "https://www.tefas.gov.tr/api/funds/fonFiyatBilgiGetir"
 HATA, ESKI, eksik, satirlar = {}, [], [], []
 toplam, onceki = 0.0, 0.0
 
@@ -19,33 +20,68 @@ def yahoo(sym):
         return None
 
 
+def _tarih_key(x):
+    try:
+        return float(x)
+    except Exception:
+        pass
+    for f in ("%d.%m.%Y", "%Y-%m-%d", "%d/%m/%Y"):
+        try:
+            return datetime.strptime(str(x)[:10], f).timestamp()
+        except Exception:
+            pass
+    return 0.0
+
+
+def _liste_bul(o):
+    """JSON içinde sözlük listesini bulur."""
+    if isinstance(o, list) and o and isinstance(o[0], dict):
+        return o
+    if isinstance(o, dict):
+        for v in o.values():
+            x = _liste_bul(v)
+            if x:
+                return x
+    return []
+
+
 def tefas(kod):
-    s = requests.Session()
-    s.headers.update({
-        "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/120 Safari/537.36",
-        "Accept": "application/json, text/javascript, */*; q=0.01",
-        "X-Requested-With": "XMLHttpRequest",
-        "Origin": "https://www.tefas.gov.tr",
-        "Referer": "https://www.tefas.gov.tr/TarihselVeriler.aspx"})
+    try:
+        from curl_cffi import requests as cr
+    except Exception as e:
+        HATA[kod] = f"curl_cffi yok: {e}"
+        return None
     for _ in range(3):
         try:
-            s.get("https://www.tefas.gov.tr/TarihselVeriler.aspx", timeout=20)
-            bit = datetime.now()
-            bas = bit - timedelta(days=10)
-            r = s.post("https://www.tefas.gov.tr/api/DB/BindHistoryInfo",
-                       data={"fontip": "YAT", "fonkod": kod,
-                             "bastarih": bas.strftime("%d.%m.%Y"),
-                             "bittarih": bit.strftime("%d.%m.%Y")},
-                       timeout=25)
+            r = cr.post(
+                URL,
+                json={"fonKodu": kod, "dil": "TR", "periyod": 1},
+                headers={"Origin": "https://www.tefas.gov.tr",
+                         "Referer": "https://www.tefas.gov.tr/"},
+                impersonate="chrome", timeout=30)
             if r.status_code != 200:
                 HATA[kod] = f"HTTP {r.status_code}"
-                time.sleep(3)
+                time.sleep(10)
                 continue
-            d = sorted(r.json()["data"], key=lambda x: int(x["TARIH"]))
-            return float(d[-1]["FIYAT"]), float(d[-2]["FIYAT"])
+            pts = []
+            for d in _liste_bul(r.json()):
+                k = {str(a).lower(): b for a, b in d.items()}
+                t = next((v for a, v in k.items() if "tarih" in a), None)
+                p = next((v for a, v in k.items() if "fiyat" in a), None)
+                try:
+                    if t is not None and p is not None:
+                        pts.append((_tarih_key(t), float(p)))
+                except Exception:
+                    pass
+            if len(pts) < 2:
+                HATA[kod] = "Yanıt: " + r.text[:150]
+                time.sleep(10)
+                continue
+            pts.sort()
+            return pts[-1][1], pts[-2][1]
         except Exception as e:
-            HATA[kod] = f"{type(e).__name__}: {str(e)[:50]}"
-            time.sleep(3)
+            HATA[kod] = f"{type(e).__name__}: {str(e)[:60]}"
+            time.sleep(10)
     return None
 
 
